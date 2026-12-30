@@ -1,11 +1,36 @@
 # SW2URDF Pro - SolidWorks to URDF exporter
 
-A SolidWorks 2025 add-in that exports an assembly to a URDF robot package (links, joints, masses, inertias, meshes).
+SW2URDF Pro is a SolidWorks 2025 add-in that converts an assembly into a complete URDF robot package: links, joints, masses,
+inertias, meshes and launch files. It is made for robots where accuracy matters, such as multi-finger hands and arms with
+many small joints.
 
-**Developed and modified by [Kaushika Dinushan](https://github.com/KDinushan).** I made it for my own use, to solve the
-problems I had with the original exporter: shifted joint axes, lost masses and slow exports.
-
+**Developed and modified by [Kaushika Dinushan](https://github.com/KDinushan).**
 Based on [SW2URDF 1.6.1](https://github.com/ros/solidworks_urdf_exporter) by Stephen Brawner. See [Credits](#credits).
+
+## Why this project exists
+
+A simulation is only as good as its robot model. A joint axis that is off by a few millimeters, or a link with zero mass,
+can make a simulated robot move incorrectly or become unstable. Such errors are hard to see in the exported files.
+
+I met these problems while exporting a multi-finger robotic hand with the original exporter. Correcting the URDF by hand after
+every design change was slow and led to new mistakes, so I fixed the causes in the exporter itself.
+
+| Problem in SW2URDF 1.6.1 | Solution in SW2URDF Pro |
+|---|---|
+| Joint axes could point in a random direction, so similar joints turned opposite ways | The direction always follows the joint's own coordinate system |
+| A joint was shifted when its coordinate system was not exactly on the axis | The joint is placed exactly on the selected axis |
+| Links could lose their mass, inertia and color, or get the values of another link | Values are only saved to the link they belong to |
+| Large assemblies exported slowly, because the full assembly was weighed again for each link | The assembly is weighed once. A 12-link hand exports in about 20 seconds |
+| Modeling mistakes were only found later, in the simulation | Axes, limits, masses and missing parts are checked before export, with a saved report |
+| Mesh and joint settings had to be changed one link at a time | Settings can be applied to many links at once |
+
+The basic workflow is the same as in the original exporter, and link trees saved with SW2URDF 1.6.x load without changes.
+
+## More features
+- **Closed loops (four-bar linkages)** are written as `<closed_loop>` tags from reference points. Standard URDF tools ignore this tag.
+- **Safer editing:** Esc no longer closes the page and discards the link tree.
+
+All changes and details: [docs/CHANGES.md](docs/CHANGES.md).
 
 ## Install
 1. Download `SW2URDF_Pro_Setup_x.y.z.exe` from [Releases](https://github.com/KDinushan/SW2URDF-Pro/releases/latest).
