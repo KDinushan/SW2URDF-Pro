@@ -153,26 +153,25 @@ namespace SW2URDF.Utilities
             return XYZ;
         }
 
+        // URDF rpy: R = Rz(yaw) * Ry(pitch) * Rx(roll).
+        // Pro fix: the original code used acos() at pitch = +-90 deg, which loses the sign of roll,
+        // and only switched branch when |m20| was exactly >= 1. This version is stable everywhere.
         public static double[] GetRPY(Matrix<double> m)
         {
-            double roll, pitch, yaw;
-            double x, y;
-            x = Math.Min(1.0, Math.Abs(m[2, 0])) * Math.Sign(m[2, 0]);
-            y = Math.Min(1.0, Math.Abs(m[0, 2])) * Math.Sign(m[0, 2]);
-            if (Math.Abs(m[2, 0]) >= 1.0)
+            double cp = Math.Sqrt(m[0, 0] * m[0, 0] + m[1, 0] * m[1, 0]);
+            double pitch = Math.Atan2(-m[2, 0], cp);
+            double roll, yaw;
+            if (cp > 1e-10)
             {
-                // Gimbol Lock
-                pitch = -Math.Asin(x);
-                roll = Math.Acos(y);
-                yaw = 0;
-            }
-            else
-            {
-                pitch = -Math.Asin(m[2, 0]);
                 roll = Math.Atan2(m[2, 1], m[2, 2]);
                 yaw = Math.Atan2(m[1, 0], m[0, 0]);
             }
-
+            else
+            {
+                // Gimbal lock: only roll - yaw (pitch = +90) or roll + yaw (pitch = -90) is defined. Use yaw = 0.
+                yaw = 0;
+                roll = (m[2, 0] < 0) ? Math.Atan2(m[0, 1], m[1, 1]) : Math.Atan2(-m[0, 1], m[1, 1]);
+            }
             return new double[] { roll, pitch, yaw };
         }
 

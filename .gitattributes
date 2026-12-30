@@ -1,0 +1,7 @@
+*.bat text eol=crlf
+*.dll binary
+*.STL binary
+*.SLDPRT binary
+*.SLDASM binary
+*.png binary
+*.bmp binary

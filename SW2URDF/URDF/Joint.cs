@@ -65,6 +65,10 @@ namespace SW2URDF.URDF
         [DataMember]
         public string AxisName;
 
+        // Pro: turn the joint the other way (older configurations do not have this)
+        [DataMember(IsRequired = false, EmitDefaultValue = false)]
+        public bool ReverseAxis;
+
         public Joint() : base("joint", false)
         {
             Origin = new Origin(false);
@@ -142,6 +146,7 @@ namespace SW2URDF.URDF
             // These strings aren't kept as URDFAttribute objects and so they are tracked separately
             CoordinateSystemName = joint.CoordinateSystemName;
             AxisName = joint.AxisName;
+            ReverseAxis = joint.ReverseAxis;
         }
 
         public override void SetElementFromData(List<string> context, StringDictionary dictionary)
@@ -161,6 +166,7 @@ namespace SW2URDF.URDF
         {
             CoordinateSystemName = joint.CoordinateSystemName;
             AxisName = joint.AxisName;
+            ReverseAxis = joint.ReverseAxis;
             Type = joint.Type;
             Axis.SetElement(joint.Axis);
             Origin.SetElement(joint.Origin);
@@ -172,6 +178,7 @@ namespace SW2URDF.URDF
             Calibration.SetElement(joint.Calibration);
             Dynamics.SetElement(joint.Dynamics);
             Safety.SetElement(joint.Safety);
+            Mimic.SetElement(joint.Mimic);
         }
     }
 }

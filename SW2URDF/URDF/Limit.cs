@@ -1,4 +1,4 @@
-using System.Runtime.Serialization;
+﻿using System.Runtime.Serialization;
 using System.Windows.Forms;
 
 namespace SW2URDF.URDF
@@ -42,6 +42,12 @@ namespace SW2URDF.URDF
             get => (double)VelocityAttribute.Value;
             set => VelocityAttribute.Value = value;
         }
+
+        // Pro: null-safe reads for the pre-export checks
+        public double? LowerOrNull => LowerAttribute.Value as double?;
+        public double? UpperOrNull => UpperAttribute.Value as double?;
+        public double? EffortOrNull => EffortAttribute.Value as double?;
+        public double? VelocityOrNull => VelocityAttribute.Value as double?;
 
         public Limit() : base("limit", false)
         {

@@ -1,4 +1,4 @@
-/*
+﻿/*
 Copyright (c) 2015 Stephen Brawner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -23,7 +23,6 @@ THE SOFTWARE.
 using SolidWorks.Interop.sldworks;
 using SolidWorks.Interop.swconst;
 using SolidWorks.Interop.swpublished;
-using SolidWorksTools;
 using SW2URDF.UI;
 using SW2URDF.URDFExport;
 using SW2URDF.Utilities;
@@ -40,12 +39,7 @@ namespace SW2URDF.SW
     /// <summary>
     /// Summary description for SW2URDF.
     /// </summary>
-    [Guid("65c9fc17-6a74-45a3-8f84-55185900275d"), ComVisible(true)]
-    [SwAddin(
-        Description = "SolidWorks to URDF exporter",
-        Title = "SW2URDF",
-        LoadAtStartup = true
-        )]
+    [Guid("3d1f0a52-8c4e-4b7a-a6d2-5e9b0c7f1a24"), ComVisible(true), ProgId("SW2URDF.Pro")]
     public class SwAddin : ISwAddin
     {
         #region Static Variables
@@ -84,22 +78,6 @@ namespace SW2URDF.SW
         [ComRegisterFunction]
         public static void RegisterFunction(Type t)
         {
-            #region Get Custom Attribute: SwAddinAttribute
-
-            SwAddinAttribute SWattr = null;
-            Type type = typeof(SwAddin);
-
-            foreach (System.Attribute attr in type.GetCustomAttributes(false))
-            {
-                if (attr is SwAddinAttribute)
-                {
-                    SWattr = attr as SwAddinAttribute;
-                    break;
-                }
-            }
-
-            #endregion Get Custom Attribute: SwAddinAttribute
-
             try
             {
                 Microsoft.Win32.RegistryKey hklm = Microsoft.Win32.Registry.LocalMachine;
@@ -110,21 +88,14 @@ namespace SW2URDF.SW
                 Microsoft.Win32.RegistryKey addinkey = hklm.CreateSubKey(keyname);
                 addinkey.SetValue(null, 0);
 
-                addinkey.SetValue("Description", SWattr.Description);
-                addinkey.SetValue("Title", SWattr.Title);
+                addinkey.SetValue("Description", Credits.AddInDescription);
+                addinkey.SetValue("Title", Credits.Product);
 
                 keyname = "Software\\SolidWorks\\AddInsStartup\\{" + t.GUID.ToString() + "}";
                 logger.Info("Registering " + keyname);
                 addinkey = hkcu.CreateSubKey(keyname);
                 addinkey.SetValue(
-                    null, Convert.ToInt32(SWattr.LoadAtStartup), Microsoft.Win32.RegistryValueKind.DWord);
-            }
-            catch (NullReferenceException nl)
-            {
-                logger.Error("There was a problem registering this dll: SWattr is null. \n\"" +
-                    nl.Message + "\"", nl);
-                // MessageBox.Show("There was a problem registering this dll: SWattr is null. \n\"" +
-                //     nl.Message + "\"\nEmail your maintainer with the log file found at " + Logger.GetFileName());
+                    null, 1, Microsoft.Win32.RegistryValueKind.DWord);
             }
             catch (Exception e)
             {
@@ -192,6 +163,17 @@ namespace SW2URDF.SW
             logger.Info("Attempting to connect to SW");
             SwApp = (ISldWorks)ThisSW;
             add_in_id_ = cookie;
+            try
+            {
+                // Lets HeadlessExport move its work onto the SolidWorks main thread
+                mainThreadControl = new Control();
+                IntPtr handle = mainThreadControl.Handle;
+            }
+            catch (Exception e)
+            {
+                logger.Warn("Main thread control could not be created", e);
+                mainThreadControl = null;
+            }
 
             //Setup callbacks
             logger.Info("Setting up callbacks");
@@ -245,15 +227,17 @@ namespace SW2URDF.SW
         public void AddCommandMgr()
         {
             // Do not use AddMenuItem5 here despite the obselete warning, AddMenuItem5 doesn't work
+            string imageDir = System.IO.Path.Combine(
+                System.IO.Path.GetDirectoryName(typeof(SwAddin).Assembly.Location), "images");
             string[] images = {
-                "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\URDFExporter\\images\\ros_logo_20x20.png",
-                "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\URDFExporter\\images\\ros_logo_32x32.png",
-                "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\URDFExporter\\images\\ros_logo_40x40.png",
-                "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\URDFExporter\\images\\ros_logo_64x64.png",
-                "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\URDFExporter\\images\\ros_logo_96x96.png",
-                "C:\\Program Files\\SOLIDWORKS Corp\\SOLIDWORKS\\URDFExporter\\images\\ros_logo_128x128.png",
+                System.IO.Path.Combine(imageDir, "ros_logo_20x20.png"),
+                System.IO.Path.Combine(imageDir, "ros_logo_32x32.png"),
+                System.IO.Path.Combine(imageDir, "ros_logo_40x40.png"),
+                System.IO.Path.Combine(imageDir, "ros_logo_64x64.png"),
+                System.IO.Path.Combine(imageDir, "ros_logo_96x96.png"),
+                System.IO.Path.Combine(imageDir, "ros_logo_128x128.png"),
             };
-            int ret = SwApp.AddMenuItem5((int)swDocumentTypes_e.swDocASSEMBLY, add_in_id_, "Export as URDF@&Tools",
+            int ret = SwApp.AddMenuItem5((int)swDocumentTypes_e.swDocASSEMBLY, add_in_id_, "Export as URDF (Pro)@&Tools",
                 -1, "AssemblyURDFExporter", "", "Export assembly as URDF file", images);
             if (ret < 0)
             {
@@ -261,7 +245,7 @@ namespace SW2URDF.SW
                 return;
             }
             logger.Info("Adding Assembly export to file menu");
-            ret = SwApp.AddMenuItem5((int)swDocumentTypes_e.swDocPART, add_in_id_, "Export as URDF@&Tools",
+            ret = SwApp.AddMenuItem5((int)swDocumentTypes_e.swDocPART, add_in_id_, "Export as URDF (Pro)@&Tools",
                 -1, "PartURDFExporter", "", "Export part as URDF file", images);
             if (ret < 0)
             {
@@ -278,9 +262,9 @@ namespace SW2URDF.SW
         }
         public void RemoveCommandMgr()
         {
-            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocASSEMBLY, "Export as URDF@&File", "");
+            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocASSEMBLY, "Export as URDF (Pro)@&Tools", "");
             logger.Info("Removing assembly export from file menu");
-            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocPART, "Export as URDF@&File", "");
+            SwApp.RemoveMenu((int)swDocumentTypes_e.swDocPART, "Export as URDF (Pro)@&Tools", "");
             logger.Info("Removing part export from file menu");
         }
 
@@ -315,6 +299,77 @@ namespace SW2URDF.SW
 
                 logger.Info("Opening property manager");
                 SetupPropertyManager();
+            }
+        }
+
+        // Pro: export the active assembly with its saved link tree, without any forms.
+        // For automated tests from outside SolidWorks:
+        //   dynamic addin = swApp.GetAddInObject("{3d1f0a52-8c4e-4b7a-a6d2-5e9b0c7f1a24}");
+        //   string report = addin.HeadlessExport(@"C:\out", "my_robot", true);
+        // An empty saveDir only builds the links and runs the checks. Returns the check report,
+        // or a text starting with "ERROR".
+        public string HeadlessExport(string saveDir, string packageName, bool exportMeshes)
+        {
+            // Calls from another process arrive on a worker thread. Run on the SolidWorks main
+            // thread, like the menu command does.
+            if (mainThreadControl != null && mainThreadControl.InvokeRequired)
+            {
+                return (string)mainThreadControl.Invoke(
+                    new Func<string>(() => HeadlessExportOnMainThread(saveDir, packageName, exportMeshes)));
+            }
+            return HeadlessExportOnMainThread(saveDir, packageName, exportMeshes);
+        }
+
+        private Control mainThreadControl;
+
+        private string HeadlessExportOnMainThread(string saveDir, string packageName, bool exportMeshes)
+        {
+            try
+            {
+                ModelDoc2 doc = SwApp.ActiveDoc;
+                if (doc == null || doc.GetType() != (int)swDocumentTypes_e.swDocASSEMBLY)
+                {
+                    return "ERROR: the active document is not an assembly";
+                }
+                logger.Info("Headless export called for " + doc.GetTitle() + " on thread " +
+                    Thread.CurrentThread.ManagedThreadId + " (" + Thread.CurrentThread.GetApartmentState() + ")");
+                URDF.LinkNode baseNode = ConfigurationSerialization.LoadBaseNodeFromModel(doc, out bool error);
+                if (error || baseNode == null)
+                {
+                    return "ERROR: this assembly has no saved link tree";
+                }
+                System.Collections.Generic.List<string> problemLinks = new System.Collections.Generic.List<string>();
+                CommonSwOperations.LoadSWComponents(doc, baseNode, problemLinks);
+                if (problemLinks.Count > 0)
+                {
+                    return "ERROR: components could not be loaded for: " + string.Join(", ", problemLinks);
+                }
+                ((AssemblyDoc)doc).ResolveAllLightWeightComponents(false);
+
+                ExportHelper helper = new ExportHelper((SldWorks)SwApp);
+                if (!helper.CreateRobotFromTreeView(baseNode))
+                {
+                    return "ERROR: building the links failed, see " + Logger.GetFileName();
+                }
+                ProReport report = helper.RunChecks(helper.URDFRobot.BaseLink);
+                string text = report.ToText(doc.GetPathName(), null);
+                if (!string.IsNullOrWhiteSpace(saveDir))
+                {
+                    if (!helper.URDFRobot.AreRequiredFieldsSatisfied())
+                    {
+                        return "ERROR: required fields are missing (joint limits?), nothing exported" +
+                            System.Environment.NewLine + text;
+                    }
+                    helper.SavePath = saveDir;
+                    helper.PackageName = packageName;
+                    helper.ExportRobot(exportMeshes);
+                }
+                return text;
+            }
+            catch (Exception e)
+            {
+                logger.Error("Headless export failed", e);
+                return "ERROR: " + e;
             }
         }
 

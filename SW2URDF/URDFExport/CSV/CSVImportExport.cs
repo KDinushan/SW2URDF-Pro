@@ -127,7 +127,7 @@ namespace SW2URDF.URDFExport.CSV
             }
             if (missingColumns.Length > 0)
             {
-                logger.Error("The following columns were not written to the CSV: " + missingColumns.ToString());
+                logger.Info("The following columns were not written to the CSV: " + missingColumns.ToString());
             }
         }
 

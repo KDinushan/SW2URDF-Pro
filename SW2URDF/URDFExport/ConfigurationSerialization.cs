@@ -120,6 +120,20 @@ namespace SW2URDF.URDFExport
             }
         }
 
+        /// <summary>
+        /// Pro: true when the tree differs from the configuration stored in the model.
+        /// </summary>
+        public static bool HasUnsavedChanges(ModelDoc2 model, LinkNode BaseNode)
+        {
+            if (BaseNode == null)
+            {
+                return false;
+            }
+            string oldData = GetConfigTreeData(model, out double _);
+            string newData = SerializeToString(BaseNode);
+            return !string.IsNullOrEmpty(newData) && oldData != newData;
+        }
+
         #endregion Public Methods
 
         #region Private Methods

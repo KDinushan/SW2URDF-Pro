@@ -51,6 +51,10 @@ namespace SW2URDF.URDF
             }
         }
 
+        // Pro: null-safe reads for the pre-export checks
+        public double? MultiplierOrNull => MultiplierAttribute.Value as double?;
+        public double? OffsetOrNull => OffsetAttribute.Value as double?;
+
         public Mimic() : base("mimic", false)
         {
             JointNameAttribute = new URDFAttribute("joint", true, null);

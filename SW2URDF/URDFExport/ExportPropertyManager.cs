@@ -1,4 +1,4 @@
-/*
+﻿/*
 Copyright (c) 2015 Stephen Brawner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -88,6 +88,10 @@ namespace SW2URDF.URDFExport
         { get; set; }
 
         private bool automaticallySwitched = false;
+
+        // Pro: see OnClose / AfterClose
+        private bool exportInProgress = false;
+        private bool saveDocumentAfterClose = false;
 
         //Each object in the page needs a unique ID
 
@@ -208,7 +212,17 @@ namespace SW2URDF.URDFExport
             if (CheckIfNamesAreUnique((LinkNode)Tree.Nodes[0]) && CheckNodesComplete(Tree))
             {
                 //It saves automatically when sending Okay as true;
-                PMPage.Close(true); 
+                exportInProgress = true;
+                try
+                {
+                    PMPage.Close(true);
+                }
+                finally
+                {
+                    exportInProgress = false;
+                }
+                // Pro: the tree is now in the model. Put it on disk before the heavy work.
+                SaveDocumentToDisk("link tree, before building the links");
                 AssemblyDoc assy = (AssemblyDoc)ActiveSWModel;
 
                 //This call can be a real sink of processing time if the model is large.
@@ -408,20 +422,24 @@ namespace SW2URDF.URDFExport
 
         void IPropertyManagerPage2Handler9.OnClose(int Reason)
         {
+            bool keepOpen = false;
             try
             {
                 if (Reason ==
-                    (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel)
-                {
-                    logger.Info("Configuration canceled");
-                    SaveActiveNode();
-                }
-                else if (Reason ==
                     (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Okay)
                 {
                     logger.Info("Configuration saved");
                     SaveActiveNode();
                     SaveConfigTree(ActiveSWModel, (LinkNode)Tree.Nodes[0], false);
+                    saveDocumentAfterClose = !exportInProgress;
+                }
+                else
+                {
+                    // Pro: Cancel, Esc or another command closing the page used to throw away
+                    // everything done since the last save. Ask instead.
+                    logger.Info("Property manager closing without OK (reason " + Reason + ")");
+                    SaveActiveNode();
+                    keepOpen = AskToKeepChanges(Reason);
                 }
             }
             catch (Exception e)
@@ -429,6 +447,71 @@ namespace SW2URDF.URDFExport
                 logger.Error("Exception caught on close ", e);
                 MessageBox.Show("There was a problem closing the property manager: \n\"" +
                     e.Message + "\"\nEmail your maintainer with the log file found at " + Logger.GetFileName());
+            }
+            if (keepOpen)
+            {
+                // Documented way to keep a PropertyManager page open from managed code:
+                // a COM exception with error code 1 (S_FALSE).
+                throw new COMException("The URDF page stays open", 1);
+            }
+        }
+
+        // Returns true when the user wants to keep working (the page must stay open).
+        private bool AskToKeepChanges(int reason)
+        {
+            if (Tree == null || Tree.Nodes.Count == 0)
+            {
+                return false;
+            }
+            LinkNode baseNode = (LinkNode)Tree.Nodes[0];
+            CommonSwOperations.RetrieveSWComponentPIDs(ActiveSWModel, baseNode);
+            if (!ConfigurationSerialization.HasUnsavedChanges(ActiveSWModel, baseNode))
+            {
+                return false;
+            }
+
+            bool canStay =
+                reason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_Cancel ||
+                reason == (int)swPropertyManagerPageCloseReasons_e.swPropertyManagerPageClose_UserEscape;
+            DialogResult result = MessageBox.Show(
+                "The URDF page is closing, and the link tree has changes that are not saved.\r\n\r\n" +
+                "Yes = save the changes\r\n" +
+                "No = throw the changes away" +
+                (canStay ? "\r\nCancel = keep the page open and continue" : ""),
+                "SW2URDF Pro - save the link tree?",
+                canStay ? MessageBoxButtons.YesNoCancel : MessageBoxButtons.YesNo,
+                MessageBoxIcon.Question);
+            if (result == DialogResult.Yes)
+            {
+                ConfigurationSerialization.SaveConfigTreeXML(swApp, ActiveSWModel, baseNode, false);
+                saveDocumentAfterClose = true;
+                logger.Info("Configuration saved on close");
+                return false;
+            }
+            if (result == DialogResult.Cancel)
+            {
+                logger.Info("The user keeps the page open");
+                return true;
+            }
+            logger.Info("Configuration changes thrown away by the user");
+            return false;
+        }
+
+        // The link tree lives inside the assembly file. Write it to disk so that a later crash
+        // cannot lose it.
+        private void SaveDocumentToDisk(string why)
+        {
+            try
+            {
+                if (ActiveSWModel != null && ActiveSWModel.GetSaveFlag())
+                {
+                    logger.Info("Saving assembly (" + why + ")");
+                    ActiveSWModel.Save3((int)swSaveAsOptions_e.swSaveAsOptions_Silent, 0, 0);
+                }
+            }
+            catch (Exception e)
+            {
+                logger.Warn("Saving the assembly failed (" + why + ")", e);
             }
         }
 
@@ -443,7 +526,9 @@ namespace SW2URDF.URDFExport
 
         bool IPropertyManagerPage2Handler9.OnKeystroke(int Wparam, int Message, int Lparam, int Id)
         {
-            if (Wparam == (int)Keys.Enter)
+            // Pro: Esc is swallowed too. On a page with a selection box Esc closes the page,
+            // which lost all unsaved work.
+            if (Wparam == (int)Keys.Enter || Wparam == (int)Keys.Escape)
             {
                 return true;
             }
@@ -836,7 +921,7 @@ namespace SW2URDF.URDFExport
             PMComboBoxJointType.Style =
                 (int)swPropMgrPageComboBoxStyle_e.swPropMgrPageComboBoxStyle_EditBoxReadOnly;
             PMComboBoxJointType.AddItems(new string[] {
-                "Automatically Detect", "continuous", "revolute", "prismatic", "fixed" });
+                "revolute", "continuous", "prismatic", "fixed", "Automatically Detect" });
 
             //Create the selection box label
             controlType = (int)swPropertyManagerPageControlType_e.swControlType_Label;
@@ -1139,8 +1224,12 @@ namespace SW2URDF.URDFExport
 
         void IPropertyManagerPage2Handler9.AfterClose()
         {
-            logger.Info("AfterClose called. This method no longer throws an Exception. It just " +
-                "silently does nothing. Ok, except for this logging message");
+            // Pro: after the green check (or "Yes, save" on close) write the tree to disk too.
+            if (saveDocumentAfterClose)
+            {
+                saveDocumentAfterClose = false;
+                SaveDocumentToDisk("link tree saved");
+            }
         }
 
         int IPropertyManagerPage2Handler9.OnActiveXControlCreated(int Id, bool Status)

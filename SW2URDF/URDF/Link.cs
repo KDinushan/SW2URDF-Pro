@@ -41,6 +41,9 @@ namespace SW2URDF.URDF
         [DataMember]
         public bool STLQualityFine;
 
+        // Pro: set during export for links without parts. Not saved.
+        public bool OmitGeometry;
+
         [DataMember]
         public bool isIncomplete;
 
@@ -119,15 +122,15 @@ namespace SW2URDF.URDF
             writer.WriteStartElement("link");
             NameAttribute.WriteURDF(writer);
 
-            if (Inertial != null)
+            if (Inertial != null && !OmitGeometry)
             {
                 Inertial.WriteURDF(writer);
             }
-            if (Visual != null)
+            if (Visual != null && !OmitGeometry)
             {
                 Visual.WriteURDF(writer);
             }
-            if (Collision != null)
+            if (Collision != null && !OmitGeometry)
             {
                 Collision.WriteURDF(writer);
             }
@@ -183,6 +186,8 @@ namespace SW2URDF.URDF
             SWMainComponentPID = externalLink.SWMainComponentPID;
 
             isFixedFrame = externalLink.isFixedFrame;
+            // Pro: was not copied, so "Fine" was forgotten every time the tree was loaded
+            STLQualityFine = externalLink.STLQualityFine;
         }
 
         public string[] GetJointNames(bool includeFixed)

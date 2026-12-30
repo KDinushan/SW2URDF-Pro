@@ -35,6 +35,7 @@ namespace SW2URDF.UI
         public PartExportForm(SldWorks iSwApp)
         {
             InitializeComponent();
+            Text = Credits.Title(Text);
             Exporter = new ExportHelper(iSwApp);
         }
 

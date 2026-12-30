@@ -331,4 +331,6 @@ ASALocalRun/
 # Ignore installer zip files
 *.zip
 
-SW2URDF/Versioning/VersionInfo.cs
+
+# Built installers go to GitHub Releases
+INSTALL/OUTPUT/

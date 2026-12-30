@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Collections.Specialized;
 using System.Globalization;
@@ -23,6 +23,11 @@ namespace SW2URDF.URDF
 
         [DataMember]
         public object Value;
+
+        // Pro: the text last shown in a UI box for this value. If the box comes back unchanged,
+        // the full-precision value is kept instead of the rounded display text (e.g. "G5").
+        private string lastShownText;
+        private string[] lastShownTexts;
 
         public URDFAttribute(string type, bool isRequired, object initialValue)
         {
@@ -152,6 +157,7 @@ namespace SW2URDF.URDF
                 double dValue = (double)Value;
                 result = dValue.ToString(format, URDFNumberFormat);
             }
+            lastShownText = result;
             return result;
         }
 
@@ -167,11 +173,16 @@ namespace SW2URDF.URDF
                     result[i] = dArray[i].ToString(format, URDFNumberFormat);
                 }
             }
+            lastShownTexts = result == null ? null : (string[])result.Clone();
             return result;
         }
 
         public void SetDoubleValueFromString(string text)
         {
+            if (lastShownText != null && text == lastShownText && Value is double)
+            {
+                return; // unchanged by the user: keep full precision
+            }
             if (Double.TryParse(text, URDFNumberStyle, URDFNumberFormat, out double result))
             {
                 Value = result;
@@ -185,8 +196,15 @@ namespace SW2URDF.URDF
         public void SetDoubleArrayFromStringArray(string[] textArray)
         {
             double[] dArray = new double[textArray.Length];
+            double[] previous = Value as double[];
             for (int i = 0; i < textArray.Length; i++)
             {
+                if (previous != null && previous.Length == textArray.Length && lastShownTexts != null &&
+                    lastShownTexts.Length == textArray.Length && textArray[i] == lastShownTexts[i])
+                {
+                    dArray[i] = previous[i]; // unchanged by the user: keep full precision
+                    continue;
+                }
                 if (Double.TryParse(textArray[i], URDFNumberStyle, URDFNumberFormat, out double result))
                 {
                     dArray[i] = result;

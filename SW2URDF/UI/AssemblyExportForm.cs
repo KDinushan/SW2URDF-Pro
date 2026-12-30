@@ -57,6 +57,7 @@ namespace SW2URDF.UI
             AppDomain.CurrentDomain.UnhandledException +=
                 new UnhandledExceptionEventHandler(UnhandledException);
             InitializeComponent();
+            Text = Credits.Title(Text);
             swApp = SwApp;
             BaseNode = node;
             ActiveSWModel = swApp.ActiveDoc;
@@ -142,7 +143,9 @@ namespace SW2URDF.UI
         private void AssemblyExportFormLoad(object sender, EventArgs e)
         {
             Exporter.UpdateReferenceGeometries();
-            FillJointTree();
+            SetupProControls();
+            FillJointPage();
+            Shown += (s, args) => ShowFirstJoint();
         }
 
         private void ButtonJointNextClick(object sender, EventArgs e)
@@ -162,17 +165,19 @@ namespace SW2URDF.UI
                 return;
             }
 
-            while (treeViewJointTree.Nodes.Count > 0)
-            {
-                LinkNode node = (LinkNode)treeViewJointTree.Nodes[0];
-                treeViewJointTree.Nodes.Remove(node);
-                BaseNode.Nodes.Add(node);
-            }
+            lastJointNode = treeViewJointTree.SelectedNode as LinkNode;
+            MoveJointsToBaseNode();
             ChangeAllNodeFont(BaseNode, new Font(treeViewJointTree.Font, FontStyle.Regular));
+            BaseNode.Checked = false;
+            foreach (LinkNode n in AllNodes(BaseNode.Nodes)) n.Checked = false;
 
-            FillLinkTree();
+            movingNodes = true;
+            try { FillLinkTree(); }
+            finally { movingNodes = false; }
+            UpdateBulkLabels();
             panelLinkProperties.Visible = true;
             Focus();
+            ShowNode(treeViewLinkProperties, lastLinkNode ?? BaseNode, TreeViewLinkPropertiesAfterSelect);
         }
 
         private string CheckJointsForErrors()
@@ -201,28 +206,12 @@ namespace SW2URDF.UI
 
         private void Button_Joint_Cancel_Click(object sender, EventArgs e)
         {
-            if (previouslySelectedNode != null)
-            {
-                SaveJointDataFromPropertyBoxes(previouslySelectedNode.Link.Joint);
-            }
-            while (treeViewJointTree.Nodes.Count > 0)
-            {
-                LinkNode node = (LinkNode)treeViewJointTree.Nodes[0];
-                treeViewJointTree.Nodes.Remove(node);
-                BaseNode.Nodes.Add(node);
-            }
-            SaveConfigTree(ActiveSWModel, BaseNode, true);
-            Close();
+            Close();   // ProFormClosing offers to save
         }
 
         private void ButtonLinksCancelClick(object sender, EventArgs e)
         {
-            if (previouslySelectedNode != null)
-            {
-                SaveLinkDataFromPropertyBoxes(previouslySelectedNode.Link);
-            }
-            SaveConfigTree(ActiveSWModel, BaseNode, true);
-            Close();
+            Close();   // ProFormClosing offers to save
         }
 
         private void ButtonLinksPreviousClick(object sender, EventArgs e)
@@ -234,8 +223,12 @@ namespace SW2URDF.UI
             }
             previouslySelectedNode = null;
             ChangeAllNodeFont(BaseNode, new Font(treeViewJointTree.Font, FontStyle.Regular));
-            FillJointTree();
+            foreach (LinkNode n in AllNodes(BaseNode.Nodes)) n.Checked = false;
+            lastLinkNode = node;
+            FillJointPage();
             panelLinkProperties.Visible = false;
+            UpdateBulkLabels();
+            ShowFirstJoint();
         }
 
         private void ButtonLinksFinishClick(object sender, EventArgs e)
@@ -251,14 +244,10 @@ namespace SW2URDF.UI
         private void FinishExport(bool exportSTL)
         {
             logger.Info("Completing URDF export");
+            // Pro: read the boxes first, then save (1.6.1 lost the last edit), and put it on disk
+            SaveSelectedNode();
             SaveConfigTree(ActiveSWModel, BaseNode, false);
-
-            // Saving selected node
-            LinkNode node = (LinkNode)treeViewLinkProperties.SelectedNode;
-            if (node != null)
-            {
-                SaveLinkDataFromPropertyBoxes(node.Link);
-            }
+            SaveDocumentToDisk();
 
             Exporter.URDFRobot = CreateRobotFromTreeView(treeViewLinkProperties);
 
@@ -292,6 +281,25 @@ namespace SW2URDF.UI
                 }
             }
 
+            // Pro: checks before export (shown in a dialog, also written to export_report.txt)
+            ProReport report;
+            try
+            {
+                report = Exporter.RunChecks(Exporter.URDFRobot.BaseLink);
+            }
+            catch (Exception ex)
+            {
+                logger.Error("Pre-export checks failed", ex);
+                report = new ProReport();
+                report.Add("ERROR", "checks", "The checks crashed: " + ex.Message + ". See " + Logger.GetFileName());
+            }
+            logger.Info("Pre-export checks: " + report.Summary() + System.Environment.NewLine + report.ToText(ActiveSWModel.GetPathName(), null));
+            if (!ProCheckDialog.Confirm(report, ActiveSWModel.GetPathName()))
+            {
+                logger.Info("Export canceled by the user after the checks");
+                return;
+            }
+
             SaveFileDialog saveFileDialog1 = new SaveFileDialog
             {
                 RestoreDirectory = true,
@@ -304,10 +312,12 @@ namespace SW2URDF.UI
             if (saveResult)
             {
                 Exporter.SavePath = Path.GetDirectoryName(saveFileDialog1.FileName);
-                Exporter.PackageName = Path.GetFileName(saveFileDialog1.FileName);
+                Exporter.PackageName = ExportHelper.CleanPackageName(Path.GetFileName(saveFileDialog1.FileName));
 
                 logger.Info("Saving URDF package to " + saveFileDialog1.FileName);
                 Exporter.ExportRobot(exportSTL);
+                ShowExportResult(exportSTL);
+                closeHandled = true;
                 Close();
             }
         }
@@ -334,6 +344,7 @@ namespace SW2URDF.UI
 
         private void TreeViewLinkPropertiesAfterSelect(object sender, TreeViewEventArgs e)
         {
+            if (movingNodes) return;
             Font fontRegular = new Font(treeViewJointTree.Font, FontStyle.Regular);
             Font fontBold = new Font(treeViewJointTree.Font, FontStyle.Bold);
             if (previouslySelectedNode != null)
@@ -406,6 +417,7 @@ namespace SW2URDF.UI
 
         private void TreeViewJointtreeAfterSelect(object sender, TreeViewEventArgs e)
         {
+            if (movingNodes) return;
             Font fontRegular = new Font(treeViewJointTree.Font, FontStyle.Regular);
             Font fontBold = new Font(treeViewJointTree.Font, FontStyle.Bold);
             if (previouslySelectedNode != null && !previouslySelectedNode.IsBaseNode)
@@ -434,18 +446,7 @@ namespace SW2URDF.UI
 
         private void ComboBoxAxisSelectedIndexChanged(object sender, EventArgs e)
         {
-            if (!AutoUpdatingForm)
-            {
-                if (!(String.IsNullOrWhiteSpace(comboBoxOrigin.Text) ||
-                    String.IsNullOrWhiteSpace(comboBoxAxis.Text)))
-                {
-                    double[] Axis = Exporter.EstimateAxis(comboBoxAxis.Text);
-                    Axis = Exporter.LocalizeAxis(Axis, comboBoxOrigin.Text);
-                    textBoxAxisX.Text = Axis[0].ToString("G5");
-                    textBoxAxisY.Text = Axis[1].ToString("G5");
-                    textBoxAxisZ.Text = Axis[2].ToString("G5");
-                }
-            }
+            RecalculateSelectedJoint();
         }
 
         #endregion Joint Properties Controls Handlers

@@ -47,7 +47,7 @@ namespace SW2URDF.Utilities
             RollingFileAppender roller = new RollingFileAppender
             {
                 AppendToFile = false,
-                File = Path.Combine(homeDir, "sw2urdf_logs", "sw2urdf.log"),
+                File = Path.Combine(homeDir, "sw2urdf_logs", "sw2urdf_pro.log"),
                 Layout = patternLayout,
                 MaxSizeRollBackups = 5,
                 MaximumFileSize = "10MB",

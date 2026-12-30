@@ -71,8 +71,6 @@ namespace SW2URDF.URDFExport
 
         public void CreateDirectories()
         {
-            MessageBox.Show("Creating URDF Package \"" +
-                PackageName + "\" at:\n" + WindowsPackageDirectory);
             if (!Directory.Exists(WindowsPackageDirectory))
             {
                 Directory.CreateDirectory(WindowsPackageDirectory);

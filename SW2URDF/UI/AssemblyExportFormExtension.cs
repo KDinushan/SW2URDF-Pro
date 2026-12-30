@@ -38,7 +38,9 @@ namespace SW2URDF.UI
         //From the link, this method fills the property boxes on the Link Properties page
         public void FillLinkPropertyBoxes(Link Link)
         {
+            linkInBoxes = null;
             FillBlank(linkBoxes);
+            AutoUpdatingForm = true;
             if (!Link.isFixedFrame)
             {
                 //G5: Maximum decimal places to use (not counting exponential notation) is 5
@@ -80,13 +82,16 @@ namespace SW2URDF.UI
                 radioButtonFine.Checked = Link.STLQualityFine;
                 radioButtonCourse.Checked = !Link.STLQualityFine;
             }
+            AutoUpdatingForm = false;
+            linkInBoxes = Link;
         }
 
         //Fills the property boxes on the joint properties page
         public void FillJointPropertyBoxes(Joint joint)
         {
-            FillBlank(jointBoxes);
+            jointInBoxes = null;
             AutoUpdatingForm = true;
+            FillBlank(jointBoxes);
             if (joint != null) //For the base_link or if none is selected
             {
                 // Limits are required for prismatic and revolute joints
@@ -219,11 +224,12 @@ namespace SW2URDF.UI
             // Resubscribe to callback
             MimicCheckBox.CheckedChanged += MimicCheckBoxCheckedChanged;
 
-            if (!String.IsNullOrWhiteSpace(joint.AxisName))
-            {
-                comboBoxAxis.SelectedIndex = comboBoxAxis.FindStringExact(joint.AxisName);
-            }
+            comboBoxAxis.SelectedIndex = String.IsNullOrWhiteSpace(joint.AxisName) ? -1 :
+                comboBoxAxis.FindStringExact(joint.AxisName);
+            reverseAxisCheckBox.Checked = joint.ReverseAxis;
+            reverseAxisCheckBox.Enabled = joint.Type != "fixed";
             AutoUpdatingForm = false;
+            jointInBoxes = joint;
         }
 
         public static void FillBlank(Control[] boxes)
@@ -237,6 +243,13 @@ namespace SW2URDF.UI
         //Converts the text boxes back into values for the link
         public void SaveLinkDataFromPropertyBoxes(Link Link)
         {
+            // Pro: the boxes may only be saved into the link they were filled from. 1.6.1 wrote empty
+            // boxes (mass 0) or the values of another link into the last link of the tree.
+            if (!ReferenceEquals(linkInBoxes, Link))
+            {
+                logger.Info("The boxes do not show link " + Link.Name + ", nothing to save");
+                return;
+            }
             if (!Link.isFixedFrame)
             {
                 Link.Inertial.Origin.Update(textBoxInertialOriginX,
@@ -277,13 +290,21 @@ namespace SW2URDF.UI
         //Saves data from text boxes back into a joint
         public void SaveJointDataFromPropertyBoxes(Joint Joint)
         {
+            // Pro: same rule as for the links
+            if (!ReferenceEquals(jointInBoxes, Joint))
+            {
+                logger.Info("The boxes do not show joint " + Joint.Name + ", nothing to save");
+                return;
+            }
             Joint.Update(textBoxJointName, comboBoxJointType);
 
             Joint.Parent.Update(labelParent);
             Joint.Child.Update(labelChild);
 
-            Joint.CoordinateSystemName = comboBoxOrigin.Text;
-            Joint.AxisName = comboBoxAxis.Text;
+            // Pro: a name that is not in the list (for example "None") is kept, not blanked
+            if (comboBoxOrigin.SelectedIndex >= 0) Joint.CoordinateSystemName = comboBoxOrigin.Text;
+            if (comboBoxAxis.SelectedIndex >= 0) Joint.AxisName = comboBoxAxis.Text;
+            Joint.ReverseAxis = reverseAxisCheckBox.Checked;
 
             Joint.Origin.Update(textBoxJointX,
                                 textBoxJointY,
@@ -343,6 +364,10 @@ namespace SW2URDF.UI
             {
                 Joint.Mimic.Update(MimicJointComboBox.Text, textBoxMimicMultiplier.Text, textBoxMimicOffset.Text);
             }
+            else
+            {
+                Joint.Mimic.Unset();   // 1.6.1 kept the old mimic when the box was unticked
+            }
         }
 
         //Fills specifically the joint TreeView
@@ -376,7 +401,7 @@ namespace SW2URDF.UI
             }
             else
             {
-                node.Text = node.Link.Name;
+                node.Text = node.Link.Name + (node.Link.STLQualityFine ? "  [fine]" : "");
             }
             foreach (LinkNode child in node.Nodes)
             {

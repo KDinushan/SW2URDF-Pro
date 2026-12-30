@@ -1,4 +1,4 @@
-/*
+﻿/*
 Copyright (c) 2015 Stephen Brawner
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -55,14 +55,17 @@ namespace SW2URDF.URDFExport
         }
 
         // Populates the combo box with feature names
+        // Pro: a placeholder first (so a missing name is never silently turned into automatic
+        // generation), then the real choices, then the legacy automatic option last.
         private void FillComboBox(PropertyManagerPageCombobox box, List<string> featureNames)
         {
             box.Clear();
-            box.AddItems("Automatically Generate");
+            box.AddItems(ProNames.NotSelected);
             foreach (string name in featureNames)
             {
                 box.AddItems(name);
             }
+            box.AddItems(ProNames.AutoGenerate);
         }
 
         // Finds the specified item in a combobox and sets the box to it. I'm not sure why I
@@ -258,6 +261,30 @@ namespace SW2URDF.URDFExport
             CheckNodeInertialComplete(node);
             CheckNodeVisualComplete(node);
             CheckNodeJointComplete(node);
+            CheckNodeProComplete(node);
+        }
+
+        // Pro: every link needs its own coordinate system (at the joint pivot) and every moving
+        // joint an axis. Nothing is generated silently.
+        private void CheckNodeProComplete(LinkNode node)
+        {
+            string cs = node.Link.Joint.CoordinateSystemName;
+            if (string.IsNullOrWhiteSpace(cs) || cs == ProNames.NotSelected)
+            {
+                node.IsIncomplete = true;
+                node.WhyIncomplete += "        No coordinate system chosen. Pick the coordinate system at this " +
+                    (node.IsBaseNode ? "robot's base (or Assembly Origin)" : "joint's pivot") + "\r\n";
+            }
+            if (!node.IsBaseNode && node.Link.Joint.Type != "fixed")
+            {
+                string axis = node.Link.Joint.AxisName;
+                if (string.IsNullOrWhiteSpace(axis) || axis == ProNames.NotSelected || axis == "None")
+                {
+                    node.IsIncomplete = true;
+                    node.WhyIncomplete += "        No joint axis chosen. Pick e.g. \"" + ProNames.DefaultAxis +
+                        "\" (an axis of the joint's coordinate system)\r\n";
+                }
+            }
         }
 
         private void CheckModelDocsExist(LinkNode node, List<string> problemComponents)
@@ -342,7 +369,7 @@ namespace SW2URDF.URDFExport
             {
                 node.Link.Name = "base_link";
                 node.Link.Joint.AxisName = "";
-                node.Link.Joint.CoordinateSystemName = "Automatically Generate";
+                node.Link.Joint.CoordinateSystemName = ProNames.NotSelected;
                 node.Link.SWComponents = new List<Component2>();
                 node.IsBaseNode = true;
                 node.IsIncomplete = true;
@@ -351,9 +378,9 @@ namespace SW2URDF.URDFExport
             {
                 node.IsBaseNode = false;
                 node.Link.Name = "Empty_Link";
-                node.Link.Joint.AxisName = "Automatically Generate";
-                node.Link.Joint.CoordinateSystemName = "Automatically Generate";
-                node.Link.Joint.Type = "Automatically Detect";
+                node.Link.Joint.AxisName = ProNames.DefaultAxis;
+                node.Link.Joint.CoordinateSystemName = ProNames.NotSelected;
+                node.Link.Joint.Type = "revolute";
                 node.Link.SWComponents = new List<Component2>();
                 node.IsBaseNode = false;
                 node.IsIncomplete = true;

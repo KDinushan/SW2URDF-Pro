@@ -159,6 +159,12 @@ namespace SW2URDF.URDFExport
         {
             ExportErrorWhy = "";
             URDFRobot = new Robot();
+            autoGenerationApproved = false;
+            frameBaseLink = baseNode.Link;
+            UpdateReferenceGeometries();
+            logger.Info("Sorting parts into links");
+            ComputeMembership(CollectLinks(baseNode));
+            logger.Info("Building links");
 
             progressBar.Start(0, CommonSwOperations.GetCount(baseNode.Nodes) + 1, "Building links");
             int count = 0;
@@ -166,7 +172,13 @@ namespace SW2URDF.URDFExport
             progressBar.UpdateProgress(count);
             progressBar.UpdateTitle("Building link: " + baseNode.Name);
             
-            Link baseLink = CreateLink(baseNode, 1);
+            Link baseLink = null;
+            WithoutRedraw(() => { baseLink = CreateLink(baseNode, 1); });
+            ActiveSWModel.ClearSelection2(true);
+            if (baseLink == null && string.IsNullOrWhiteSpace(ExportErrorWhy))
+            {
+                ExportErrorWhy = "Building the links failed. See the log file " + Logger.GetFileName();
+            }
             if (baseLink == null || !string.IsNullOrWhiteSpace(ExportErrorWhy))
             {
                 MessageBox.Show(ExportErrorWhy);
@@ -181,8 +193,30 @@ namespace SW2URDF.URDFExport
             return true;
         }
 
+        private static List<Link> CollectLinks(LinkNode node)
+        {
+            List<Link> links = new List<Link> { node.Link };
+            foreach (LinkNode child in node.Nodes) links.AddRange(CollectLinks(child));
+            return links;
+        }
+
         private Link CreateBaseLinkFromComponents(LinkNode node)
         {
+            string baseCs = node.Link.Joint.CoordinateSystemName;
+            if (IsNotSelected(baseCs))
+            {
+                ExportErrorWhy = "The base link \"" + node.Link.Name + "\" has no coordinate system. Pick one (or Assembly Origin).";
+                return null;
+            }
+            if (baseCs != ProNames.AutoGenerate && !CheckRefCoordsysExists(baseCs))
+            {
+                ExportErrorWhy = "Coordinate system \"" + baseCs + "\" of the base link \"" + node.Link.Name + "\" no longer exists in the model.";
+                return null;
+            }
+            if (baseCs == ProNames.AutoGenerate && !ConfirmAutoGeneration(node.Link.Name, "coordinate system"))
+            {
+                return null;
+            }
             // Build the link from the partdoc
             Link link = CreateLinkFromComponents(null, node);
             if (node.Link.Joint.CoordinateSystemName == "Automatically Generate")
@@ -207,6 +241,10 @@ namespace SW2URDF.URDFExport
             if (node.IsBaseNode)
             {
                 link = CreateBaseLinkFromComponents(node);
+                if (link == null)
+                {
+                    return null;
+                }
                 URDFRobot.SetBaseLink(link);
             }
             else
@@ -297,9 +335,30 @@ namespace SW2URDF.URDFExport
 
         private void ComputeInertialProperties(Link link)
         {
+            MathTransform massFrame = GetLinkFrameTransform(link);
+            if (massFrame != null) massFrames[link] = ToDoubles(massFrame.ArrayData);
+            try
+            {
+                if (ComputeInertialPropertiesV2(link))
+                {
+                    return;
+                }
+                logger.Warn("MassProperty2 unavailable for " + link.Name + ", using the original IMassProperty code");
+            }
+            catch (Exception e)
+            {
+                logger.Warn("MassProperty2 failed for " + link.Name + ", using the original IMassProperty code", e);
+            }
+            inertiaUnverified++;
+
             // Get the SolidWorks MathTransform that corresponds to the child coordinate system
-            MathTransform jointTransform = GetCoordinateSystemTransform(link.Joint.CoordinateSystemName);
-            List<Body2> bodies = GetBodies(link.SWComponents);
+            MathTransform jointTransform = GetLinkFrameTransform(link);
+            List<Body2> bodies = GetBodies(EffectiveLeaves(link));
+            if (bodies.Count == 0)
+            {
+                link.Inertial.Mass.Value = 0;
+                return;
+            }
 
             double[] moment = GetComponentsMomentOfInertia(bodies, jointTransform);
             link.Inertial.Inertia.SetMomentMatrix(moment);
@@ -345,8 +404,9 @@ namespace SW2URDF.URDFExport
             if (parent != null && ComputeJointKinematics)
             {
                 logger.Info("Creating joint " + node.Link.Name);
-                bool error = CreateJoint(parent, node.Link);
-                if (error)
+                // CreateJoint's return value is not an error flag (it is true on success too).
+                CreateJoint(parent, node.Link);
+                if (!string.IsNullOrWhiteSpace(ExportErrorWhy))
                 {
                     logger.Warn(
                         string.Format("Creating joint from parent {0} to child {1} failed", 
@@ -403,11 +463,15 @@ namespace SW2URDF.URDFExport
         //Base method for constructing a joint from a parent link and child link.
         private bool CreateJoint(Link parent, Link child)
         {
-            CheckRefGeometryExists(child);
+            if (!CheckRefGeometryExists(child))
+            {
+                return true;
+            }
 
             string coordSysName = child.Joint.CoordinateSystemName;
             string axisName = child.Joint.AxisName;
             string jointType = child.Joint.Type;
+            limitsFromMates = false;
 
             child.Joint.Parent.Name = parent.Name;
             child.Joint.Child.Name = child.Name;
@@ -420,6 +484,11 @@ namespace SW2URDF.URDFExport
             else if (coordSysName == "Automatically Generate" ||
                 axisName == "Automatically Generate" || jointType == "Automatically Detect")
             {
+                if (!ConfirmAutoGeneration(child.Name, coordSysName == ProNames.AutoGenerate ? "coordinate system" :
+                    (axisName == ProNames.AutoGenerate ? "axis" : "joint type")))
+                {
+                    return true;
+                }
                 // We have to estimate the joint if the user specifies automatic for either the
                 // reference coordinate system, the reference axis or the joint type.
                 EstimateGlobalJointFromComponents(parent, child);
@@ -472,11 +541,19 @@ namespace SW2URDF.URDFExport
                 }
             }
 
-            EstimateGlobalJointFromRefGeometry(child);
-
-            coordSysName = parent.Joint.CoordinateSystemName;
-
-            LocalizeJoint(child.Joint, coordSysName);
+            // Pro: origin and axis straight from the model geometry, see ProFrames.cs
+            double[] estimatedAxis = limitsFromMates ? child.Joint.Axis.GetXYZ() : null;   // assembly space, limits from mates belong to it
+            LocalizeJoint(parent, child);
+            if (limitsFromMates && child.Joint.Limit.LowerOrNull != null && child.Joint.Limit.UpperOrNull != null)
+            {
+                double[] finalAxis = Rotate(GetLinkFrame(child), child.Joint.Axis.GetXYZ());
+                if (Dot(estimatedAxis, finalAxis) < 0)
+                {
+                    double lower = child.Joint.Limit.Lower;
+                    child.Joint.Limit.Lower = -child.Joint.Limit.Upper;
+                    child.Joint.Limit.Upper = -lower;
+                }
+            }
             return true;
         }
 
@@ -602,33 +679,6 @@ namespace SW2URDF.URDFExport
             }
         }
 
-        // Takes a links joint and calculates the local transform from the global transforms of
-        // the parent and child. It also converts the axis to local values
-        private void LocalizeJoint(Joint Joint, string parentCoordsysName)
-        {
-            MathTransform parentTransform = GetCoordinateSystemTransform(parentCoordsysName);
-            
-            Matrix<double> ParentJointGlobalTransform =
-                MathOps.GetTransformation(parentTransform);
-            MathTransform coordsysTransform =
-                GetCoordinateSystemTransform(Joint.CoordinateSystemName);
-           
-            //Transform from global origin to child joint
-            Matrix<double> ChildJointGlobalTransform =
-                MathOps.GetTransformation(coordsysTransform);
-            Matrix<double> ChildJointOrigin =
-                ParentJointGlobalTransform.Inverse() * ChildJointGlobalTransform;
-            
-            //Localize the axis to the Link's coordinate system.
-            Joint.Axis.SetXYZ(LocalizeAxis(Joint.Axis.GetXYZ(), Joint.CoordinateSystemName));
-
-            // Get the array values and threshold them so small values are set to 0.
-            Joint.Origin.SetXYZ(MathOps.GetXYZ(ChildJointOrigin));
-            Joint.Origin.SetXYZ(MathOps.Threshold(Joint.Origin.GetXYZ(), 0.00001));
-            Joint.Origin.SetRPY(MathOps.GetRPY(ChildJointOrigin));
-            Joint.Origin.SetRPY(MathOps.Threshold(Joint.Origin.GetRPY(), 0.00001));
-        }
-
         // Funny method I created that inserts a RefAxis and then finds the reference to it.
         private Feature InsertAxis(SketchSegment axis)
         {
@@ -696,6 +746,10 @@ namespace SW2URDF.URDFExport
                 ActiveSWModel.SketchManager.Insert3DSketch(true);
             }
 
+            // Pro: without AddToDB, SolidWorks snaps sketch points to nearby geometry (shifted axes)
+            bool addToDB = ActiveSWModel.SketchManager.AddToDB;
+            ActiveSWModel.SketchManager.AddToDB = true;
+
             //Calculate the lines that need to be drawn
             Matrix<double> transform = MathOps.GetRotation(Origin.GetRPY());
             Matrix<double> Axes = 0.01 * DenseMatrix.CreateIdentity(4);
@@ -723,6 +777,7 @@ namespace SW2URDF.URDFExport
                                                                          Origin.Y + tA[1, 1],
                                                                          Origin.Z + tA[2, 1]);
             YAxis.ConstructionGeometry = true;
+            ActiveSWModel.SketchManager.AddToDB = addToDB;
 
             //Close the sketch
             if (ActiveSWModel.SketchManager.ActiveSketch != null)
@@ -751,6 +806,8 @@ namespace SW2URDF.URDFExport
             double sign = (flip) ? -1.0 : 1.0;
 
             //Insert sketch segment 0.1m long centered on the origin.
+            bool addToDB = ActiveSWModel.SketchManager.AddToDB;
+            ActiveSWModel.SketchManager.AddToDB = true;
             SketchSegment rotAxis = ActiveSWModel.SketchManager.CreateLine(
                 origin.X + sign * 0.05 * axis.X,
                 origin.Y + sign * 0.05 * axis.Y,
@@ -758,6 +815,7 @@ namespace SW2URDF.URDFExport
                 origin.X - sign * 0.05 * axis.X,
                 origin.Y - sign * 0.05 * axis.Y,
                 origin.Z - sign * 0.05 * axis.Z);
+            ActiveSWModel.SketchManager.AddToDB = addToDB;
             if (rotAxis == null)
             {
                 return null;
@@ -889,33 +947,13 @@ namespace SW2URDF.URDFExport
                 UnsuppressLimitMates(limitMates);
                 if (limitMates.Count > 0 && ComputeJointLimits)
                 {
+                    limitsFromMates = true;
                     AddLimits(child.Joint, limitMates, parent.SWMainComponent, child.SWMainComponent);
                 }
             }
 
             UnFixComponents(fixedComponents);
             return success;
-        }
-
-        //This now needs to be able to get the component, and it's associated coordinate system name.
-        //Then it needs to transform to the top level assembly (sounds like fun).
-        private void EstimateGlobalJointFromRefGeometry(Link child)
-        {
-            MathTransform GlobalCoordsysTransform =
-                GetCoordinateSystemTransform(child.Joint.CoordinateSystemName);
-            if (GlobalCoordsysTransform == null)
-            {
-                logger.Warn(
-                    string.Format("Joint transform for coordinate system {0} could not be computed for joint {1}", 
-                        child.Joint.CoordinateSystemName, child.Joint.Name));
-                return;
-            }
-            child.Joint.Origin.SetXYZ(MathOps.GetXYZ(GlobalCoordsysTransform));
-            child.Joint.Origin.SetRPY(MathOps.GetRPY(GlobalCoordsysTransform));
-            if (child.Joint.Type != "fixed")
-            {
-                EstimateAxis(child.Joint);
-            }
         }
 
         // Method to get the SolidWorks MathTransform from a coordinate system. This method can account for
@@ -929,6 +967,10 @@ namespace SW2URDF.URDFExport
             if (CoordinateSystemName == null)
             {
                 throw new Exception("Coordinate system string is null");
+            }
+            if (CoordinateSystemName == ProNames.AssemblyOrigin)
+            {
+                return IdentityTransform();
             }
             if (CoordinateSystemName.Contains("<") && CoordinateSystemName.Contains(">"))
             {
@@ -951,6 +993,11 @@ namespace SW2URDF.URDFExport
                         ComponentModel = comp.GetModelDoc2();
                         ComponentTransform = comp.Transform2;
                     }
+                }
+                if (ComponentModel == null)
+                {
+                    throw new Exception("Component " + componentStr + " of coordinate system " +
+                        CoordinateSystemName + " is not loaded (lightweight or suppressed)");
                 }
             }
             MathTransform LocalCoordsysTransform =
@@ -995,76 +1042,6 @@ namespace SW2URDF.URDFExport
                     nonLocalizedChild.Joint.Axis.GetXYZ(), idealOrigin));
         }
 
-        // Calculates the axis from a Reference Axis in the model
-        private void EstimateAxis(Joint Joint)
-        {
-            Joint.Axis.SetXYZ(EstimateAxis(Joint.AxisName));
-        }
-
-        //This doesn't seem to get the right values for the estimatedAxis. Check the actual values
-        public double[] EstimateAxis(string axisName)
-        {
-            //Select the axis
-            ActiveSWModel.ClearSelection2(true);
-
-            return GetRefAxis(axisName);
-        }
-
-        private double[] GetRefAxis(string axisStr)
-        {
-            ModelDoc2 ComponentModel = ActiveSWModel;
-            string axisName = axisStr;
-            MathTransform ComponentTransform = default;
-
-            if (axisStr.Contains("<") && axisStr.Contains(">"))
-            {
-                string componentStr = "";
-                int indexFirst = axisStr.IndexOf('<');
-                int indexLast = axisStr.IndexOf('>', indexFirst);
-                if (indexLast > indexFirst)
-                {
-                    componentStr = axisStr.Substring(indexFirst + 1, indexLast - indexFirst - 1);
-                    string CoordinateSystemNameUnTrimmed = axisStr.Substring(0, indexFirst);
-                    axisName = CoordinateSystemNameUnTrimmed.Trim();
-                }
-                AssemblyDoc assy = (AssemblyDoc)ActiveSWModel;
-                object[] components = assy.GetComponents(false);
-                foreach (Component2 comp in components)
-                {
-                    if (comp.Name2 == componentStr)
-                    {
-                        ComponentModel = comp.GetModelDoc2();
-                        ComponentTransform = comp.Transform2;
-                    }
-                }
-            }
-            //Calculate!
-            double[] axisParams;
-            double[] axisVector = new double[3];
-
-            bool selected =
-                ComponentModel.Extension.SelectByID2(axisName, "AXIS", 0, 0, 0, false, 0, null, 0);
-            if (selected)
-            {
-                Feature feat = ComponentModel.SelectionManager.GetSelectedObject6(1, 0);
-                RefAxis axis = (RefAxis)feat.GetSpecificFeature2();
-
-                // GetRefAxisParams returns {startX, startY, startZ, endX, endY, endZ}
-                axisParams = axis.GetRefAxisParams();
-                axisVector[0] = axisParams[0] - axisParams[3];
-                axisVector[1] = axisParams[1] - axisParams[4];
-                axisVector[2] = axisParams[2] - axisParams[5];
-
-                // Normalize and cleanup
-                axisVector = MathOps.PNorm(axisVector, 2);
-
-                // Transform to proper coordinates
-                axisVector = GlobalAxis(axisVector, ComponentTransform);
-            }
-
-            return axisVector;
-        }
-
         //This is called whenever the pull down menu is changed and the axis needs to be
         // recalculated in reference to the coordinate system
         public double[] LocalizeAxis(double[] Axis, string coordsys)
@@ -1083,7 +1060,7 @@ namespace SW2URDF.URDFExport
                 vec = transform.Inverse() * vec;
                 Axis[0] = vec[0]; Axis[1] = vec[1]; Axis[2] = vec[2];
             }
-            return MathOps.Threshold(Axis, 0.00001);
+            return MathOps.Threshold(Axis, 1e-12);
         }
 
         private static double[] GlobalAxis(double[] axis, Matrix<double> transform)
@@ -1097,7 +1074,7 @@ namespace SW2URDF.URDFExport
                 transformedAxis[1] = transformedVector[1];
                 transformedAxis[2] = transformedVector[2];
             }
-            return MathOps.Threshold(transformedAxis, 0.00001);
+            return MathOps.Threshold(transformedAxis, 1e-12);
         }
 
         private static double[] GlobalAxis(double[] axis, MathTransform coordsysTransform)
@@ -1231,12 +1208,16 @@ namespace SW2URDF.URDFExport
 
         public List<string> GetRefCoordinateSystems()
         {
-            return new List<string>(ReferenceCoordinateSystemNames);
+            List<string> names = new List<string> { ProNames.AssemblyOrigin };
+            names.AddRange(ReferenceCoordinateSystemNames);
+            return names;
         }
 
         public List<string> GetRefAxes()
         {
-            return new List<string>(ReferenceAxesNames);
+            List<string> names = new List<string>(ProNames.CsAxes);
+            names.AddRange(ReferenceAxesNames);
+            return names;
         }
 
         //This method adds in the limits from a limit mate, to make a joint a revolute joint.
@@ -1359,26 +1340,47 @@ namespace SW2URDF.URDFExport
 
         //Verifies that the reference geometry still exists. This can happen if the reference
         // geometry was deleted but the configuration was kept
-        private void CheckRefGeometryExists(Link link)
+        // Pro: the original silently switched a deleted coordinate system or axis to
+        // "Automatically Generate", which then changed the model. Now it stops with a message.
+        private bool CheckRefGeometryExists(Link link)
         {
-            if (!CheckRefCoordsysExists(link.Joint.CoordinateSystemName))
+            string cs = link.Joint.CoordinateSystemName;
+            if (IsNotSelected(cs))
             {
-                link.Joint.CoordinateSystemName = "Automatically Generate";
+                ExportErrorWhy = "Link \"" + link.Name + "\" has no coordinate system. Pick the one at its joint pivot.";
+                return false;
             }
-            if (!CheckRefAxisExists(link.Joint.AxisName))
+            if (cs != ProNames.AutoGenerate && !CheckRefCoordsysExists(cs))
             {
-                link.Joint.AxisName = "Automatically Generate";
+                ExportErrorWhy = "Coordinate system \"" + cs + "\" of link \"" + link.Name + "\" no longer exists in the model.";
+                return false;
             }
+            if (link.isFixedFrame || link.Joint.Type == "fixed")
+            {
+                return true;
+            }
+            string axis = link.Joint.AxisName;
+            if (IsNotSelected(axis) || axis == "None")
+            {
+                ExportErrorWhy = "Joint \"" + link.Joint.Name + "\" (link \"" + link.Name + "\") has no axis. Pick e.g. \"" + ProNames.DefaultAxis + "\".";
+                return false;
+            }
+            if (axis != ProNames.AutoGenerate && !CheckRefAxisExists(axis))
+            {
+                ExportErrorWhy = "Axis \"" + axis + "\" of joint \"" + link.Joint.Name + "\" no longer exists in the model.";
+                return false;
+            }
+            return true;
         }
 
         private bool CheckRefCoordsysExists(string OriginName)
         {
-            return ReferenceCoordinateSystemNames.Contains(OriginName);
+            return OriginName == ProNames.AssemblyOrigin || ReferenceCoordinateSystemNames.Contains(OriginName);
         }
 
         private bool CheckRefAxisExists(string AxisName)
         {
-            return ReferenceAxesNames.Contains(AxisName);
+            return ProNames.IsCsAxis(AxisName) || ReferenceAxesNames.Contains(AxisName);
         }
 
         private List<Component2> GetParentAncestorComponents(Link node)

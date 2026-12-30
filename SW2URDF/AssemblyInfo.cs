@@ -27,12 +27,12 @@ using System.Reflection;
 // set of attributes. Change these attribute values to modify the information
 // associated with an assembly.
 //
-[assembly: AssemblyTitle("")]
-[assembly: AssemblyDescription("")]
+[assembly: AssemblyTitle("SW2URDF Pro")]
+[assembly: AssemblyDescription("SolidWorks to URDF exporter. Developed and modified by Kaushika Dinushan. Based on SW2URDF 1.6.1 by Stephen Brawner.")]
 [assembly: AssemblyConfiguration("")]
-[assembly: AssemblyCompany("")]
-[assembly: AssemblyProduct("")]
-[assembly: AssemblyCopyright("")]
+[assembly: AssemblyCompany("Kaushika Dinushan")]
+[assembly: AssemblyProduct("SW2URDF Pro")]
+[assembly: AssemblyCopyright("Copyright (c) 2015-2020 Stephen Brawner, Copyright (c) 2026 Kaushika Dinushan. MIT license.")]
 [assembly: AssemblyTrademark("")]
 [assembly: AssemblyCulture("")]
 
@@ -44,10 +44,12 @@ using System.Reflection;
 //      Build Number
 //      Revision
 //
-// You can specify all the values or you can default the Revision and Build Numbers
-// by using the '*' as shown below:
+// The installer (INSTALL/Install.iss) reads the version from the built DLL.
+// Change it here and in Versioning/VersionInfo.cs. It must stay above 1.6, the version of the first builds:
+// Windows loads the highest version it finds in the registry.
 
-[assembly: AssemblyVersion("1.6.*")]
+[assembly: AssemblyVersion("2.0.0.0")]
+[assembly: AssemblyFileVersion("2.0.0.0")]
 //
 // In order to sign your assembly you must specify a key to use. Refer to the
 // Microsoft .NET Framework documentation for more information on assembly signing.
